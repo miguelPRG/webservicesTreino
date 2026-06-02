@@ -6,8 +6,11 @@ from models import Tarefa
 from sqlmodel import select
 from typing import Annotated
 import logging
-
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+)
+logger = logging.getLogger("webservicesTreino")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -29,7 +32,7 @@ async def handle_middleware(request: Request, call_next):
 
 @app.get("/")
 def read_root():
-    logging.info("Teste de conexão bem sucedido")
+    logger.info("Teste de conexão bem sucedido")
     return {"Hello": "World"}
 
 @router.post("/tarefas", tags=["Tarefas"])
@@ -37,32 +40,31 @@ async def create_tarefa(tarefa: Tarefa , session: SessionDep):
     session.add(tarefa)
     session.commit()
     session.refresh(tarefa)
-    logging.info("tarefa criado com sucesso")
+    logger.info("tarefa criado com sucesso")
     return tarefa
 
 @router.get("/tarefas", tags=["Tarefas"])
 def read_tarefas(
     session: SessionDep, offset: int = 0, limit: Annotated[int, Query(le=100)] = 100 ) -> list[Tarefa]:
     tarefas = session.exec(select(Tarefa).offset(offset).limit(limit)).all()
-    logging.info("Tarefas retornadas com sucesso")
+    logger.info("Tarefas retornadas com sucesso")
     return tarefas
 
-@router.delete("/tarefas/{tarefa_id}", 
-               tags=["Tarefas"],
-               responses={
-                   403: {"description": "Não tem permissão para apagar tarefas"}
-               })
+@router.delete("/tarefas/{tarefa_id}", tags=["Tarefas"],
+    responses={
+        403: {"description": "Não tem permissão para apagar tarefas"}
+    })
 async def delete_tarefas(tarefa_id: int, session: SessionDep, request: Request):
 
     jwt = getattr(request, "jwt")
 
     if not jwt or jwt.get("role") != "Admin":
-        logging.warning("Não tem autorização")
+        logger.warning("Não tem autorização")
         raise HTTPException(status_code=403, detail="Não tem permissão para apagar tarefas")
 
     tarefa = session.get(Tarefa, tarefa_id)
     if not tarefa:
-        logging.warning("Tarefa não encontrada")
+        logger.warning("Tarefa não encontrada")
         raise HTTPException(status_code=404, detail="Tarefa não encontrada")
     session.delete(tarefa)
     session.commit()
