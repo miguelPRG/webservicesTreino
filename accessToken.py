@@ -4,23 +4,27 @@ Proteja os endpoints utilizando um sistema de autenticação baseado em JWT (JSO
 ou tokens estáticos. Devem existir dois níveis de permissão:
 • User: Permissão para criar e listar tarefas.
 • Admin: Permissão total para criar, listar e eliminar tarefas.
-
 """
 
-from datetime import datetime, timedelta, timezone
-from typing import Annotated
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, status
 from jwt.exceptions import InvalidTokenError
-from datetime import datetime, timedelta
-from model import Role
+from fastapi import Request
 from fastapi.responses import JSONResponse
+from fastapi import HTTPException, status
+from datetime import datetime, timedelta
+from models import Role
+import logging
 
-SECRET_KEY = "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7"
+# to get a string like this run:
+# openssl rand -hex 32
+SECRET_KEY = "bf01f5f702b91cf485b5f5446559261afcdc98bbc85f139aea7dd6a80a82b815"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
-def create_access_token(email: str, role: Role = Role.USER, agora: datetime = datetime.now()):
+
+def create_access_token(email: str, role: Role):
+    
+    agora = datetime.now()
 
     to_encode = {
         "email": email,
@@ -31,21 +35,22 @@ def create_access_token(email: str, role: Role = Role.USER, agora: datetime = da
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
-def validate_token(token: str):
-    
+def verify_access_token(token: str):
+
     credentials_exception = HTTPException(
-        status_code=status.HTTP_406_NOT_ACCEPTABLE,
-        detail="Token inválido",
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
     )
-    
+
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         return payload
-
-    except InvalidTokenError:
+    except (InvalidTokenError):
+        logging.warning("Token não válido")
         raise credentials_exception
+    
 
-def create_token_response(email: str, token: str):
+def create_token_response(token: str):
     """Cria uma resposta com o token JWT num cookie httponly"""
     response = JSONResponse(content={"message": "Login bem-sucedido"})
     response.set_cookie(

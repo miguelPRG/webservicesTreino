@@ -1,16 +1,16 @@
 from fastapi import FastAPI, Request, HTTPException, status, APIRouter, Query
-from fastapi.responses import JSONResponse
 from database import create_db_and_tables, SessionDep
 from contextlib import asynccontextmanager
-from accessToken import validate_token, Role, create_access_token, create_token_response
-from model import Tarefa, User
+from accessToken import verify_access_token, create_access_token, create_token_response
+from models import Tarefa, User
 from typing import Annotated
-from sqlmodel import select
+from models import Role
 import logging
+from sqlmodel import select
 from pwdlib import PasswordHash
 
 """
-    (d) (40 valores) Logging e Documentação
+(d) (40 valores) Logging e Documentação
     • Logging: Implemente um sistema de registo de eventos (logging) nativo do Python. Deve
     registar com o nível INFO o sucesso na criação de tarefas, e com o nível WARNING todas as
     tentativas de acesso não autorizadas.
@@ -18,35 +18,34 @@ from pwdlib import PasswordHash
     Swagger UI gerada pelo FastAPI.
 """
 
-logger = logging.basicConfig(level=logging.INFO)
-
-app = FastAPI(title="Sistema de Criação e Registo de Tarefas")
-router = APIRouter(prefix="/api/v1")
-
+logger = logging.basicConfig(level="INFO")
 password_hash = PasswordHash.recommended()
+DUMMY_HASH = password_hash.hash("dummypassword")
+
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_db_and_tables()
     yield
 
+app = FastAPI(lifespan=lifespan)
+
+router = APIRouter(prefix="/api/v1")
 
 @app.middleware("http")
-async def middle(request: Request,call_next):
+async def midleware(request: Request, call_next):
 
-    # Rotas que não precisam de autenticação
-    excluded_paths = ["/docs", "/openapi.json"]
-    
-    if request.url.path in excluded_paths:
+    if request.url.path in ["/docs", "/openapi.json", "/api/v1/login"]:
         return await call_next(request)
 
     token = request.cookies.get("jwt")
 
     if not token:
-        logging.warning("User não autenticado")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User não autenticado")
-
-    request.jwt = validate_token(token)
+        logging.warning("Token não encontrado")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token não encontrado")
+    
+    request.state.jwt = verify_access_token(token)
 
     return await call_next(request)
 
@@ -60,20 +59,14 @@ operações:
 • Remoção de uma tarefa por ID (Apenas Admin).
 """
 
-@router.post("/tarefa", 
-    summary="Criar nova tarefa", 
-    tags=["Tarefas"],
-    responses={
-        200: {"description": "Tarefa criada com sucesso"},
-        400: {"description": "Dados de tarefa inválidos"},
-        401: {"description": "User não autenticado"}
-    }
-)
+@router.post("/tarefa", summary="Criar tarefas", tags=["Tarefa"], responses={
+    200: {"description": "Tarefa Criada com sucesso"},
+    400: {"description": "Erro ao criar tarefa"}
+})
 async def create_tarefa(tarefa: Tarefa, session: SessionDep):
     """
-    Cria uma nova tarefa na base de dados.
-    
-    **Permissões**: User e Admin
+        Esta função cria uma tarefa
+        **Permissões:** User e Admin
     """
     session.add(tarefa)
     session.commit()
@@ -81,90 +74,66 @@ async def create_tarefa(tarefa: Tarefa, session: SessionDep):
     logging.info("Tarefa criada com sucesso")
     return tarefa
 
-
-@router.get("/tarefa", 
-    summary="Listar tarefas", 
-    tags=["Tarefas"],
-    responses={
-        200: {"description": "Lista de tarefas retornada com sucesso"},
-        401: {"description": "User não autenticado"}
-    }
-)
+@router.get("/tarefas", summary="Listar tarefas", tags=["Tarefa"], responses={
+    200: {"description": "Lista de tarefas criadas com sucesso"},
+    400: {"description": "Erro ao retornar lista de tarefas"}
+})
 async def list_tarefas(
     session: SessionDep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
-):
+) -> list[Tarefa]:
     """
-    Lista todas as tarefas com paginação.
-    
-    **Permissões**: User e Admin
+        Esta função lista todas as tarefas
+        **Permissões:** User e Admin
     """
-    tarefas = session.select(Tarefa).offset(offset).limit(limit).all()
-    logging.info("Tarefas retornadas com sucesso")
-    return tarefas
+    heroes = session.exec(select(Tarefa).offset(offset).limit(limit)).all()
+    return heroes
 
-
-@router.delete("/tarefa/{tarefa_id}", 
-    summary="Eliminar tarefa", 
-    tags=["Tarefas"],
-    responses={
-        200: {"description": "Tarefa eliminada com sucesso"},
-        404: {"description": "Tarefa não encontrada"},
-        401: {"description": "Acesso negado (não é Admin)"}
-    }
-)
-async def delete_tarefa(tarefa_id: int, session: SessionDep, request: Request):
+@router.delete("/tarefa/{tarefa_id}", summary="Apagar uma tarefa específica", tags=["Tarefa"], responses={
+    200: {"description": "Tarefa apagada com sucesso"},
+    400: {"description": "Erro ao apagar Tarefa"}
+})
+async def delete_tarefa(tarefa_id: str, session: SessionDep, request: Request):
     """
-    Elimina uma tarefa pelo ID.
-    
-    **Permissões**: Apenas Admin
+        Esta função permite apagar tarefas
+        **Permissões:** Admin
     """
     tarefa = session.get(Tarefa, tarefa_id)
-    jwt = getattr(request, "jwt")
+    if not tarefa:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tarefa não encontrada")
+    
+    jwt = request.state.jwt
 
     if jwt and jwt.get("role") == Role.ADMIN.value:
-        if not tarefa:
-            logging.warning("Tarefa não encontrada")
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tarefa não encontrada")
         session.delete(tarefa)
         session.commit()
-        logging.info("Tarefa eliminada com sucesso")
         return {"ok": True}
+
     else:
-        logging.warning("Acesso Negado.")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Acesso Negado.")
+        logging.warning("Não tem autorização para apagar tarefas")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Não tem autorização para apagar tarefas")
     
 
-@router.post("/login", 
-    summary="Login de utilizador", 
-    tags=["Autenticação"],
-    responses={
-        200: {"description": "Login bem-sucedido"},
-        401: {"description": "Email ou password inválidos"}
-    }
-)
+@router.post("/login", summary="Função de login", tags=["Autenticação"], responses={
+    200: {"description": "User logado com sucesso"},
+    400: {"description": "Erro ao efetuar login"}
+})
 async def login(email: str, password: str, session: SessionDep):
+
     """
-    Autentica o utilizador e retorna um token JWT.
-    
-    **Parâmetros**:
-    - email: Email do utilizador
-    - password: Password do utilizador
+        Função de login. Fodas-ssssse
     """
-    user = session.select(User).where(User.email == email).first()
+
+    user_found = select(User).where(User.email == email)
+
+    if not user_found or not password_hash.verify(password, user_found.password):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utilizador não encontrado ou passowrd incorreta")
     
-    if not user:
-        logging.warning(f"Tentativa de login com email inexistente: {email}")
-        raise HTTPException(status_code=401, detail="Email ou password inválidos")
-    
-    if not password_hash.verify(password, user.password):
-        logging.warning(f"Tentativa de login com password incorreta: {email}")
-        raise HTTPException(status_code=401, detail="Email ou password inválidos")
-    
-    token = create_access_token(email, Role[user.role])
+    token = create_access_token(email, user_found.role.value)
     logging.info(f"Login bem-sucedido: {email}")
     
-    return create_token_response(email, token)
+    return create_token_response(token)
 
-app.include_router(router= router)
+
+app.include_router(router=router)
