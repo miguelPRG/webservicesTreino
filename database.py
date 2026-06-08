@@ -1,7 +1,6 @@
-from sqlmodel import create_engine, SQLModel, Session
-from typing import Annotated
 from fastapi import Depends
-
+from sqlmodel import Field, Session, SQLModel, create_engine
+from typing import Annotated
 
 sqlite_file_name = "database.db"
 sqlite_url = f"sqlite:///{sqlite_file_name}"
